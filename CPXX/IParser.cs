@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Dynamic;
 using System.Linq;
 using System.Text;
@@ -12,7 +11,7 @@ namespace CPXX
     {
         public string ParserName { get; }
 
-        public bool ParseFile(string filename, FileDefine fdefine, Dictionary<BlockDefine, ObservableCollection<ExpandoObject>> blDict);
+        public bool ParseFile(string filename, FileDefine fdefine, Dictionary<BlockDefine, List<ExpandoObject>> blDict);
 
     }
 }

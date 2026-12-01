@@ -1,7 +1,6 @@
 ﻿using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Data;
 using System.Dynamic;
 using System.IO;
@@ -26,6 +25,7 @@ namespace CPXX
     {
         public string file_type;
         public string file_pattern;
+        public Regex file_regex;
         public string file_parser;
         public string file_description;
         public List<BlockDefine> blockDefines;
@@ -105,6 +105,8 @@ namespace CPXX
         {
             InitializeComponent();
 
+            dataGrids = new[] { dataGrid, dataGrid2, dataGrid3, dataGrid4, dataGrid5 };
+
             // tabitem先都隐藏起来
             foreach (Object o in tbcBlock.Items)
             {
@@ -125,13 +127,19 @@ namespace CPXX
         private static readonly List<FileDefine> fileDefines = new();
 
         // 保存数据条目，单例
-        private static readonly Dictionary<BlockDefine, ObservableCollection<ExpandoObject>> blDict = new();
+        private static Dictionary<BlockDefine, List<ExpandoObject>> blDict = new();
 
         // 保存文件读取解析器，单例工厂
         private static readonly ParserFactory parserFact = new();
 
+        // 数据展示控件，和解析出来的 block 按顺序对应
+        private DataGrid[] dataGrids;
+
         // 文件索引
         private FileDefine fdefine;
+
+        // 正在解析，防止解析期间重复触发
+        private bool isLoading;
 
         private void LoadDefine()
         {
@@ -149,6 +157,7 @@ namespace CPXX
                 FileDefine fdefine = new();
                 fdefine.file_type = fl.Attributes["type"].InnerText;
                 fdefine.file_pattern = fl.Attributes["pattern"].InnerText;
+                fdefine.file_regex = new Regex(fdefine.file_pattern); // 预编译，避免每次打开文件都重新匹配编译
                 fdefine.file_parser = fl.Attributes["parser"].InnerText;
 
                 fdefine.file_description = fl.Attributes["description"] != null ? fl.Attributes["description"].InnerText: string.Empty;
@@ -201,8 +210,13 @@ namespace CPXX
             reader.Close();
         }
 
-        private void LoadFile(string filename)
+        private async Task LoadFileAsync(string filename)
         {
+            if (isLoading)
+            {
+                return;
+            }
+
             if (!File.Exists(filename))
             {
                 tbFile.Text = "文件不存在！";
@@ -211,7 +225,7 @@ namespace CPXX
 
             // 判断文件类型，正则表达式匹配适配是哪个定义
             string shortname = System.IO.Path.GetFileName(filename);
-            fdefine = fileDefines.Find(f => { return Regex.IsMatch(shortname, f.file_pattern, RegexOptions.Compiled); });
+            fdefine = fileDefines.Find(f => { return f.file_regex.IsMatch(shortname); });
 
             if (fdefine == null)
             {
@@ -220,6 +234,7 @@ namespace CPXX
             }
 
             // 界面初始化
+            isLoading = true;
             btnFile.IsEnabled = false;
             sbSetInfo.Visibility = Visibility.Hidden;
             tbFilterText.IsEnabled = false;
@@ -238,29 +253,37 @@ namespace CPXX
             {
                 sbError.Content = "未识别的文件解析器！";
                 btnFile.IsEnabled = true;
+                isLoading = false;
                 return;
             }
 
+            // 后台解析，完成后再回到UI线程赋值，避免大文件卡界面
+            Dictionary<BlockDefine, List<ExpandoObject>> parsed = new();
             try
             {
-                parser.ParseFile(filename, fdefine, blDict);
+                await Task.Run(() => parser.ParseFile(filename, fdefine, parsed));
             }
             catch (Exception e)
             {
                 sbError.Content = e.Message;
                 btnFile.IsEnabled = true;
+                isLoading = false;
                 return;
             }
+
+            // 解析结果整体替换，避免界面线程和后台线程同时访问同一个字典
+            blDict = parsed;
 
             // 构建tabcontrol和datagrid视图，超过5个提示下
             if (blDict.Count > tbcBlock.Items.Count)
             {
                 MessageBox.Show("文件区块过多，请反馈给作者修改程序支持！");
+                btnFile.IsEnabled = true;
+                isLoading = false;
                 return;
             }
 
             int i = 0;
-            DataGrid dg = dataGrid;
             foreach (BlockDefine bd in blDict.Keys)
             {
                 TabItem ti = tbcBlock.Items[i] as TabItem;
@@ -285,13 +308,7 @@ namespace CPXX
                     ti.Header = fdefine.file_type;
                 }
 
-                //todo: 优化
-                if (i == 0) dg = dataGrid;
-                if (i == 1) dg = dataGrid2;
-                if (i == 2) dg = dataGrid3;
-                if (i == 3) dg = dataGrid4;
-                if (i == 4) dg = dataGrid5;
-
+                DataGrid dg = dataGrids[i];
                 dg.Tag = bd; 
                 dg.ItemsSource = blDict[bd];
                 i++;
@@ -337,14 +354,15 @@ namespace CPXX
             tbcBlock.SelectedIndex = 0;
             TbcBlock_SelectionChanged(tbcBlock, null);
             btnFile.IsEnabled = true;
+            isLoading = false;
         }
 
-        private void Button_Click(object sender, RoutedEventArgs e)
+        private async void Button_Click(object sender, RoutedEventArgs e)
         {
-            LoadFile(tbFile.Text);
+            await LoadFileAsync(tbFile.Text);
         }
 
-        private void MenuItem_Click(object sender, RoutedEventArgs e)
+        private async void MenuItem_Click(object sender, RoutedEventArgs e)
         {
             OpenFileDialog openFileDialog = new();
             openFileDialog.Filter = "txt files (*.txt)|*.txt|All files (*.*)|*.*";
@@ -354,7 +372,7 @@ namespace CPXX
             }
 
             tbFile.Text = openFileDialog.FileName;
-            LoadFile(tbFile.Text);
+            await LoadFileAsync(tbFile.Text);
         }
 
         private void TbFilterText_KeyUp(object sender, KeyEventArgs e)
@@ -382,7 +400,10 @@ namespace CPXX
                 IDictionary<string, object> item = (IDictionary<string, object>)obj;
                 foreach (FileCol c in bdefine.file_cols)
                 {
-                    if (c.col_canfilter && item[c.col_name].ToString().Contains(tbFilterText.Text))
+                    // 可过滤列可能在文件里不存在（OFD 非必填）或同时配置了 hidden，不能直接索引
+                    if (c.col_canfilter
+                        && item.TryGetValue(c.col_name, out object value)
+                        && value?.ToString()?.Contains(tbFilterText.Text) == true)
                     {
                         return true;
                     }
@@ -398,9 +419,17 @@ namespace CPXX
                 return;
             }
 
-            BlockDefine bdefine = (sender as DataGrid).Tag as BlockDefine;
+            if (((sender as DataGrid)?.Tag as BlockDefine) is not BlockDefine bdefine)
+            {
+                return;
+            }
+
             string header = e.AddedCells[0].Column.Header.ToString();
             FileCol col = bdefine.file_cols.Find(col => { return col.col_name == header; });
+            if (col == null)
+            {
+                return;
+            }
 
             rbInfo.Document.Blocks.Clear();
             if (col.col_comments != null)
@@ -439,11 +468,11 @@ namespace CPXX
             }
         }
 
-        private void TbcBlock_Drop(object sender, DragEventArgs e)
+        private async void TbcBlock_Drop(object sender, DragEventArgs e)
         {
             var fileName = ((System.Array)e.Data.GetData(DataFormats.FileDrop)).GetValue(0).ToString();
             tbFile.Text = fileName;
-            LoadFile(tbFile.Text);
+            await LoadFileAsync(tbFile.Text);
         }
     }
 }

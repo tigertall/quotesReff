@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Dynamic;
 using System.IO;
 using System.Linq;
@@ -16,7 +15,7 @@ namespace CPXX
 
         string IParser.ParserName => "SHCPXX";
 
-        bool IParser.ParseFile(string filename, FileDefine fdefine, Dictionary<BlockDefine, ObservableCollection<ExpandoObject>> blDict)
+        bool IParser.ParseFile(string filename, FileDefine fdefine, Dictionary<BlockDefine, List<ExpandoObject>> blDict)
         {
             // 数据存放定义
             blDict.Clear();
@@ -37,7 +36,7 @@ namespace CPXX
             int n = 0;
             string colName, colValue;
             BlockDefine bdefine;
-            ObservableCollection<ExpandoObject> blockItems;
+            List<ExpandoObject> blockItems;
             while (n < info.Length)
             {
                 // 定位合适的头，现在都是英文，都用UTF-8先看下
@@ -52,7 +51,8 @@ namespace CPXX
                 }
 
                 // 尝试读取一段数据，一般是一行
-                dynamic item = new ExpandoObject();
+                ExpandoObject row = new();
+                IDictionary<string, object> item = row;
                 foreach (FileCol c in bdefine.file_cols)
                 {
                     colName = c.col_name;
@@ -72,7 +72,7 @@ namespace CPXX
                         colValue = colValue.Trim();
                     }
 
-                    (item as IDictionary<string, object>).Add(colName, colValue);
+                    item.Add(colName, colValue);
                 }
 
                 if (bdefine.drop)  // 配置为丢弃处理的话，直接扔掉
@@ -86,7 +86,7 @@ namespace CPXX
                     blDict.Add(bdefine, new());
                 }
                 blockItems = blDict[bdefine];
-                blockItems.Add(item);
+                blockItems.Add(row);
             }
 
             return true;

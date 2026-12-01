@@ -26,13 +26,12 @@ namespace CPXX
             }
 
             Assembly assembly = Assembly.GetExecutingAssembly(); // 获取当前程序集 
-            dynamic obj = assembly.CreateInstance("CPXX.Parser" + parser_name); // 创建类的实例，返回为 object 类型，需要强制类型转换
-            if (obj == null)
+            if (assembly.CreateInstance("CPXX.Parser" + parser_name) is not IParser created) // 按命名约定反射创建解析器实例
             {
                 return null;
             }
-            parseFiles.Add((IParser)obj);
-            return (IParser)obj;
+            parseFiles.Add(created);
+            return created;
         }
     }
 }
